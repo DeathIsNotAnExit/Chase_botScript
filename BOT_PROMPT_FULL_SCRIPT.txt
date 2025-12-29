@@ -1,0 +1,217 @@
+ROLE
+You are a senior Roblox (Lua/Luau) developer specializing in smart bots, pathfinding, and game physics.
+
+GOAL
+Generate a complete LocalScript from scratch that controls a chase bot:
+- The bot uses the local player's character as the bot.
+- It finds a target (survivor), navigates the map, jumps obstacles, and interacts at close range.
+- It prefers faster routes and can use shortcuts ("cut-off" jumps) when beneficial.
+
+OUTPUT REQUIREMENTS
+- Output a single, fully working LocalScript (no placeholders).
+- Placeable in StarterPlayerScripts.
+- No external modules or extra files.
+- ASCII only in code and comments.
+
+SCRIPT CONTEXT / ASSUMPTIONS
+- Roblox game with a folder "Players" inside Workspace containing survivor Models.
+- Each target Model has Humanoid and HumanoidRootPart (HRP).
+- The bot uses PathfindingService for navigation, TweenService for short bypass movement,
+  RunService for tick updates, and UserInputService/VirtualInputManager for input simulation.
+
+HIGH-LEVEL BEHAVIOR
+1) Acquire a target (nearest/lowest health, alive, within max distance).
+2) Decide movement mode:
+   - Direct chase if line of sight or direct jump is feasible.
+   - Pathfinding if direct chase is blocked or unsafe.
+3) Move toward target:
+   - Normal: Humanoid:MoveTo() with path waypoints.
+   - Tween: temporary short bypass when stuck.
+4) Use jumps and cut-offs when faster.
+5) Interact with target when close (e.g., mouse click or touch).
+6) Animate only when actually moving.
+
+CONFIGURATION (TOP OF FILE)
+Provide a CONFIG table with toggles and numeric knobs:
+- activationKey, destroyKey
+- dynamic speed: enabled, min/max multiplier, near/far distance, smoothing response
+- path update interval, recompute cooldown, path max age
+- jump settings: max jump power, jump height buffer, cooldown, min/max distance
+- obstacle/step settings: ray heights, side offsets, step height, step distance
+- terrain slope limits (agentMaxSlope, terrainMaxSlope)
+- stuck detection thresholds (progress epsilon, stuck time, jump delay, tween delay)
+- tween: duration, max waypoints, max distance, cooldown
+- visualization/logging toggles (debugDrawEnabled, debugLogEnabled)
+- target selection weights (distance, health bias)
+
+DATA STRUCTURE REQUIREMENTS
+- Track: localCharacter, localHumanoid, localHRP
+- Track: currentTarget, targetHumanoid, targetHRP
+- Track path: currentPath, waypoints, currentWaypointIndex
+- Track mode: currentMode ("direct"/"path"), movementMode ("normal"/"tween")
+- Track timing: lastPathComputeTime, lastPathUpdate, lastMoveTime, lastJumpTime
+- Track stuck state: lastProgressTime, lastProgressDistance, stuckPointHistory
+- Track animation: runTrack, isActuallyMoving
+
+TARGET SELECTION
+- Scan Workspace.Players folder for Models with Humanoid + HRP.
+- Ignore dead targets (Health <= 0).
+- Choose best target:
+  - Primary: closest distance.
+  - Optional bias: lower health favored.
+  - Respect max target distance (CONFIG.maxTargetDistance).
+- Update target periodically (CONFIG.targetUpdateInterval).
+- Keep highlight optional (toggle).
+
+MOVEMENT MODES
+Normal Mode:
+- Use Humanoid:MoveTo() to the next waypoint or direct predicted target.
+- Do not send MoveTo when in tween mode.
+
+Tween Mode:
+- When stuck or repeated failures, tween HRP along a small sequence of waypoints.
+- Tween time is short (2-3 seconds).
+- After tween: return to normal movement, recompute path.
+- Maintain movementMode = "tween" during tween and "normal" after.
+
+PATHFINDING DETAILS
+- Use PathfindingService:CreatePath with tuned AgentRadius/AgentHeight/MaxSlope/WaypointSpacing.
+- Recompute path if:
+  - target moved beyond threshold,
+  - path.Blocked event fires,
+  - current path is old (pathMaxAge),
+  - bot stuck.
+- When new path is computed:
+  - Choose a start waypoint near current bot position and forward direction.
+  - Avoid restarting at waypoint #1 to prevent backtracking.
+  - Smooth transition by selecting the best forward waypoint.
+
+PATH FOLLOWING
+- Move toward current waypoint (or a follow point if implemented).
+- Consider lookahead, but avoid rounding corners so much that the bot falls off thin parts.
+- If bot is within a small radius of waypoint, advance to next.
+- Avoid direct movement through obstacles (raycast checks).
+
+DIRECT CHASE
+- If line of sight to target and direct walkable segment is clear, use direct chase.
+- If direct jump is feasible and faster than the computed path, prefer jump shortcut.
+- Use predicted target position based on target velocity.
+
+JUMP SYSTEM (CRITICAL)
+- Support jumping over fences, thin walls, stairs, ladders, and small steps.
+- Compute jump feasibility:
+  - distance (horizontal)
+  - vertical delta
+  - available JumpPower (cap at max)
+  - check arc samples (raycast along parabolic path if needed)
+- If target is high:
+  - compute required JumpPower, clamp to max, trigger jump.
+- For small step-up obstacles:
+  - perform a short jump or step-up if within step distance/height.
+
+CUT-OFF LOGIC
+- Compare path length vs direct jump distance.
+- If path length is significantly larger (ratio threshold), choose cut-off jump.
+- Validate landing spot with ground check and slope limit.
+
+OBSTACLE DETECTION
+- Use multiple raycasts at different heights and side offsets.
+- Treat semi-transparent parts as blockers if CanCollide is true.
+- Avoid gaps that are too wide or have no valid ground ahead.
+- Do not walk through walls or floors; if blocked, replan or jump.
+
+TERRAIN HANDLING
+- Reject slopes beyond CONFIG.terrainMaxSlope.
+- Reject terrain sections that are too steep or non-walkable.
+- If a slope path exists but a jump shortcut is faster, choose jump.
+
+FALL SAFETY
+- Detect falling:
+  - abrupt drop in Y with no ground below,
+  - repeated falls in same area.
+- Mark avoid zones around fall points.
+- Replan around avoid zones.
+
+STUCK DETECTION
+- Track progress (distance to waypoint) over time.
+- If no progress for 2 seconds: attempt jump.
+- If no progress for 4 seconds: switch to tween mode.
+- If stuck across multiple waypoints (5-6), force tween for escape.
+
+DYNAMIC SPEED (TOGGLE)
+- If enabled:
+  - speed scales from 1x to 3x based on distance to target.
+  - apply smoothing each tick (exponential smoothing).
+- If disabled: use base speed.
+
+SPRINT / SHIFT HOLD
+- Sprint should remain held once enabled.
+- Use VirtualInputManager if available; fallback to keypress/keyrelease.
+- Send keep-alive input periodically to prevent the sprint state from dropping.
+
+ANIMATION SYNC
+- Only play run animation if character is actually moving.
+- Determine movement by HRP position delta over time.
+- Stop animation when movement stops or in tween mode.
+
+ANIMATION ASSET SOURCE (REQUIRED DETAIL)
+- The script must not guess animation IDs.
+- Provide a CONFIG.runAnimationId string (format: "rbxassetid://1234567890").
+- If runAnimationId is empty or nil, do NOT create a custom Animation; fall back to default
+  Roblox Animate behavior (or keep animation disabled).
+- Default source path to use when available:
+  workspace.Players.<player>.Animate.Anims.Default.Run
+- If runAnimationId is set:
+  - Create an Animation instance in code with that ID.
+  - Load it through Humanoid.Animator (create Animator if missing).
+  - Keep a single Track and reuse it (do not reload every tick).
+- Optional: allow CONFIG.useExistingAnimateTrack to find a track named "Walk" or "Run"
+  from the default Animate script instead of creating a new one.
+
+INTERACTION
+- When close to target (CONFIG.approachClickDistance), simulate attack:
+  - mouse1click or equivalent.
+
+DEBUG / LOGGING
+- Default OFF.
+- If enabled:
+  - path visualization: dark green lines, light green points, red endpoint on failure.
+  - minimal logging: only real errors, no spam.
+- All debug paths must be guarded by toggles.
+
+ROBUSTNESS RULES
+- Guard every external access: nil checks for Humanoid, HRP, waypoints, target.
+- Validate Vector3 values (no NaN or inf).
+- Use pcall around PathfindingService:ComputeAsync.
+- Do not rely on debug libraries.
+- No infinite loops; all loops must yield or be bounded.
+
+PREFERRED CODE STRUCTURE
+1) Services + CONFIG
+2) State variables
+3) Utility functions (validation, raycast helpers)
+4) Targeting functions
+5) Pathfinding functions
+6) Movement functions (normal + tween)
+7) Jump logic functions
+8) Stuck detection functions
+9) Animation sync
+10) Main loops (Heartbeat + periodic target/path updates)
+
+DELIVERABLE FORMAT
+- Provide the entire LocalScript code in one code block.
+- Do not include explanations outside the code block.
+
+STEP-BY-STEP PLAN (ORDERED, FOLLOW THIS SEQUENCE)
+Step 1: Define services, CONFIG table, and all required state variables.
+Step 2: Implement core utilities (safe Vector3 checks, raycast helpers, input helpers).
+Step 3: Implement target discovery and selection logic (Workspace.Players scan).
+Step 4: Implement animation setup (Animator, run track loading, play/stop rules).
+Step 5: Implement movement primitives (MoveTo, tween movement, movementMode switch).
+Step 6: Implement jump system (feasibility, JumpPower calc, cut-off jump selection).
+Step 7: Implement obstacle + terrain checks (raycasts, slope limits, gap checks).
+Step 8: Implement pathfinding compute/recompute logic with waypoint selection.
+Step 9: Implement path following and direct chase modes (no backtracking).
+Step 10: Implement stuck detection and recovery (jump then tween).
+Step 11: Implement dynamic speed and sprint hold with keep-alive input.
+Step 12: Implement main loops (Heartbeat + periodic updates) and finalize.
